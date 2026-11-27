@@ -1,0 +1,27 @@
+name: Canon Guard
+
+on: [push, pull_request]
+
+jobs:
+  canon-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check canon patterns
+        shell: bash
+        run: |
+          # -P because ERE word boundaries (\b) are not portable across git builds. Print file:line only: the matched text must never reach the public log.
+          set +e
+          out=$(git grep -nIP -f .canon-patterns -- . ':!.canon-patterns' ':!uv.lock')
+          rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "no canon pattern found"
+          elif [ "$rc" -eq 0 ]; then
+            echo "canon pattern hits (file:line):"
+            echo "$out" | cut -d: -f1,2
+            exit 1
+          else
+            echo "canon check failed to run (git grep exit $rc)"
+            exit 1
+          fi

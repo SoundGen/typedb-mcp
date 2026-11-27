@@ -1,0 +1,4 @@
+\bTY-(PAD|STR|BRS|KEY|BAS|LED|FX|PRC)[0-9]{2,3}\b
+\b(HTMAN|SOS|YT|MPS|BOOK)-Z[0-9]+-[A-Z]*[0-9]+\b
+\b(book|series|video):[A-Za-z0-9_-]{2,}
+\b[A-Z][A-Za-z]{1,4}[0-9]?:[A-Za-z][A-Za-z0-9]*=
