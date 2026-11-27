@@ -83,7 +83,9 @@ def _query(database: str, tql: str, given_rows=None) -> dict:
         data = r.json()
     except ValueError:
         raise UpstreamError("typedb request failed: bad response") from None
-    if r.status_code == 206 or not isinstance(data, dict) or data.get("warning") is not None:
+    if not isinstance(data, dict):
+        raise UpstreamError("typedb request failed: bad response")
+    if r.status_code == 206 or data.get("warning") is not None:
         raise UpstreamError("typedb request failed: truncated answer")
     return data
 
