@@ -82,6 +82,14 @@ def search_tql(threshold: str) -> str:
     )
 
 
+def candidates_tql() -> str:
+    return (
+        f"match $i isa item, has item-id $id, has label $l, has embedding-{DIM} $e;\n"
+        "sort $id asc;\n"
+        'fetch { "id": $id, "label": $l, "vector": $e };\n'
+    )
+
+
 def f32(x: float) -> float:
     return struct.unpack("f", struct.pack("f", x))[0]
 
@@ -150,6 +158,8 @@ def queries_dir(tmp_path_factory):
     (d / "embedding_info.tql").write_text(INFO_TQL)
     (d / "nearest.tql").write_text(search_tql("-1.0"))
     (d / "close.tql").write_text(search_tql("0.5"))
+    (d / "nearest.candidates.tql").write_text(candidates_tql())
+    (d / "close.candidates.tql").write_text(candidates_tql())
     return d
 
 
@@ -165,17 +175,32 @@ def fake_embed(vectors):
     return embed
 
 
+@pytest.fixture(params=[False, True], ids=["typedb", "client-cosine"])
+def search_server(request, monkeypatch, search_db, queries_dir):
+    """Search server in both ranking modes; the candidate cache is cleared around every test."""
+    return make_search_server(request.param, monkeypatch, search_db, queries_dir)
+
+
 @pytest.fixture
-def search_server(monkeypatch, search_db, queries_dir):
+def server_modes(monkeypatch, search_db, queries_dir):
+    """Factory for tests that compare both modes: server_modes(client_cosine) -> server."""
+    return lambda client: make_search_server(client, monkeypatch, search_db, queries_dir)
+
+
+def make_search_server(client_cosine, monkeypatch, search_db, queries_dir):
     from server import build_server
+    monkeypatch.setattr(retrieve, "_CANDIDATES", {})  # undone by monkeypatch after the test
     name, vectors = search_db
     for attr, value in (
         ("QUERIES_DIR", str(queries_dir)), ("DATABASES", (name,)), ("EMBEDDING_PROVIDER", "openai"),
         ("EMBEDDING_MODEL", SYNTH_MODEL), ("EMBEDDING_DIMENSIONS", DIM), ("READ_ONLY", False),
+        ("CLIENT_COSINE", client_cosine),
     ):
         monkeypatch.setattr(config, attr, value)
     monkeypatch.setattr(retrieve, "TEMPLATES", {})
     monkeypatch.setattr(retrieve, "INFO_TEMPLATE", "")
+    monkeypatch.setattr(retrieve, "CANDIDATE_TEMPLATES", {})
+    monkeypatch.setattr(retrieve, "THRESHOLDS", {})
     monkeypatch.setenv("OPENAI_API_KEY", "it-dummy-key")  # the real key is never used here
     monkeypatch.setattr(embedding, "embed", fake_embed(vectors))
     retrieve.load_templates()

@@ -61,6 +61,27 @@ def test_threshold_is_not_padded(search_server, search_db):
     assert [x["id"] for x in results] == [i for _, i in ref]
 
 
+# Indices chosen at seed 42: no exact score of these queries lies within 1e-5 of the 0.5 threshold (Pitfall 5).
+EQUALITY_QUERIES = [3, 7, 12, 23, 66]
+
+
+@pytest.mark.parametrize("template,k", [("nearest", 10), ("close", 50)])
+def test_client_cosine_equals_typedb_search(server_modes, search_db, template, k):
+    import embedding
+    _, vectors = search_db
+    std, client = server_modes(False), server_modes(True)
+    for n in EQUALITY_QUERIES:
+        text = f"synthetic query {n}"
+        ref = reference(vectors, embedding.embed(text), 150, -1.0)
+        assert all(abs(s - 0.5) > 1e-5 for s, _ in ref)
+        body = {"database": search_db[0], "template": template, "text": text, "k": k}
+        a, b = mcp_call(std, body)["results"], mcp_call(client, body)["results"]
+        assert a, text
+        assert [x["id"] for x in a] == [x["id"] for x in b]
+        assert [x["label"] for x in a] == [x["label"] for x in b]
+        assert max(abs(x["score"] - y["score"]) for x, y in zip(a, b)) <= 1e-5
+
+
 def test_health(search_server):
     with TestClient(search_server.http_app()) as tc:
         r = tc.get("/health")
@@ -77,7 +98,8 @@ def test_query_text_never_reaches_typedb(search_server, search_db, monkeypatch):
 
     monkeypatch.setattr(requests.sessions.Session, "request", spy)
     mcp_call(search_server, {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", "k": 3})
-    assert any("givenRows" in b for b in bodies)
+    if not config.CLIENT_COSINE:  # client mode sends no vector at all
+        assert any("givenRows" in b for b in bodies)
     assert not any("synthetic query" in b for b in bodies)
 
 
