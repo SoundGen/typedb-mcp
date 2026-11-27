@@ -135,12 +135,12 @@ def startup_check() -> None:
 
 
 def validate(database, template, text, k) -> None:
-    """Strict-enough input check; messages never echo the input. The full value table follows in 03-06."""
+    """Strict input check (HTTP gets no Pydantic coercion); messages never echo the input."""
     if not (isinstance(database, str) and database in config.DATABASES):
         raise InputError("invalid database")
     if not (isinstance(template, str) and TEMPLATE_RE.fullmatch(template) and template in TEMPLATES):
         raise InputError("invalid template")
-    if not (isinstance(text, str) and 1 <= len(text) <= 8000):
+    if not (isinstance(text, str) and 1 <= len(text) <= 8000 and text.strip()):
         raise InputError("invalid text")
     if not (type(k) is int and 1 <= k <= 50):
         raise InputError("invalid k")

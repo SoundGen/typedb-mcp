@@ -111,3 +111,14 @@ def test_start_refused_without_marker_row(search_server, monkeypatch, capsys):
         refused(capsys, retrieve.startup_check, f"database {empty}", "0 rows")
     finally:
         drop_database(empty)
+
+
+@pytest.mark.parametrize("patch", [
+    {"template": "missing"}, {"template": "embedding_info"}, {"template": "nearest.candidates"},
+    {"database": "other"}, {"k": 0}, {"k": 51}, {"k": True}, {"k": "5"}, {"text": "  "}, {"threshold": 0.5},
+])
+def test_invalid_input_answers_400(search_server, search_db, patch):
+    body = {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", **patch}
+    with TestClient(search_server.http_app()) as tc:
+        r = tc.post("/v1/retrieve", json=body)
+    assert r.status_code == 400 and set(r.json()) == {"error"}
