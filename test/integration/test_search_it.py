@@ -6,7 +6,9 @@ import requests
 from fastmcp import Client
 from starlette.testclient import TestClient
 
-from conftest import f32
+import config
+import retrieve
+from conftest import SEARCH_SCHEMA, drop_database, f32, new_database, write
 
 pytestmark = pytest.mark.integration
 
@@ -77,3 +79,35 @@ def test_query_text_never_reaches_typedb(search_server, search_db, monkeypatch):
     mcp_call(search_server, {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", "k": 3})
     assert any("givenRows" in b for b in bodies)
     assert not any("synthetic query" in b for b in bodies)
+
+
+def refused(capsys, fn, *needles):
+    with pytest.raises(SystemExit) as e:
+        fn()
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert "it-dummy-key" not in err
+    for n in needles:
+        assert n in err, err
+
+
+def test_start_refused_on_other_model(search_server, search_db, monkeypatch, capsys):
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", "other-model")
+    refused(capsys, retrieve.startup_check, f"database {search_db[0]}", "'synthetic-model'", "'other-model'")
+
+
+def test_start_refused_on_other_dimension(search_server, search_db, monkeypatch, capsys):
+    # templates stay loaded for 16; only the configured dimension changes, so the marker comparison is what trips
+    monkeypatch.setattr(config, "EMBEDDING_DIMENSIONS", 32)
+    refused(capsys, retrieve.startup_check, f"database {search_db[0]}", "dimension 16")
+    refused(capsys, retrieve.load_templates, "vector length 16")
+
+
+def test_start_refused_without_marker_row(search_server, monkeypatch, capsys):
+    empty = new_database()
+    try:
+        write(empty, SEARCH_SCHEMA, tx="schema")
+        monkeypatch.setattr(config, "DATABASES", (empty,))
+        refused(capsys, retrieve.startup_check, f"database {empty}", "0 rows")
+    finally:
+        drop_database(empty)
