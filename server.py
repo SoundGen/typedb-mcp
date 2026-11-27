@@ -3,7 +3,11 @@ import os
 import signal
 import logging
 from fastmcp import FastMCP
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 import config
+import retrieve
+from common import InputError
 from query import query as execute_query
 from database import list_databases as db_list, create_database as db_create, delete_database as db_delete, database_schema as db_schema
 from user import list_users as usr_list, create_user as usr_create, delete_user as usr_delete
@@ -108,7 +112,45 @@ def user_delete(username: str) -> str:
     return usr_delete(username)
 
 
-def build_server(read_only: bool = False) -> FastMCP:
+async def semantic_search(database: str, template: str, text: str, k: int = 5) -> dict:
+    """Embeds the text and runs the named search template against the database with the vector bound to $q.
+
+    Args:
+        database: One of the databases the server was started with
+        template: Name of a search template in the queries directory
+        text: Free text to embed
+        k: Number of results, 1-50 (default: 5)
+
+    Returns:
+        {template, model, dimension, results}; results are the template's fetch documents, best first
+    """
+    # Sync work (requests) must leave the event loop, else it blocks /health and other calls.
+    return await run_in_threadpool(retrieve.retrieve, database, template, text, k)
+
+
+async def http_retrieve(request):
+    """POST /v1/retrieve: same call as semantic_search; 400 {error} for bad input, 502 {error} for upstream failures."""
+    try:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise InputError("invalid request") from None
+        if not isinstance(body, dict) or not {"database", "template", "text"} <= body.keys() or body.keys() - {"database", "template", "text", "k"}:
+            raise InputError("invalid request")
+        result = await run_in_threadpool(retrieve.retrieve, body["database"], body["template"], body["text"], body.get("k", 5))
+    except ValueError as e:  # InputError
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except RuntimeError as e:  # UpstreamError
+        return JSONResponse({"error": str(e)}, status_code=502)
+    return JSONResponse(result)
+
+
+async def health(request):
+    """GET /health: liveness of this process only, never touches TypeDB."""
+    return JSONResponse({"status": "ok"})
+
+
+def build_server(read_only: bool = False, search: bool = False) -> FastMCP:
     """Create the MCP server; in read-only mode only the read tools are registered."""
     mcp = FastMCP("TypeDB MCP Server")
     config.READ_ONLY = read_only  # one mode per process, like TYPEDB_URL
@@ -117,6 +159,10 @@ def build_server(read_only: bool = False) -> FastMCP:
     if not read_only:
         for fn in (database_create, database_delete, user_list, user_create, user_delete):
             mcp.tool(fn)
+    if search:
+        mcp.tool(semantic_search)
+        mcp.custom_route("/v1/retrieve", methods=["POST"])(http_retrieve)
+    mcp.custom_route("/health", methods=["GET"])(health)
     return mcp
 
 
@@ -130,7 +176,25 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--typedb-password", type=str, default=os.environ.get("TYPEDB_PASSWORD", "password"), help="TypeDB password (default: env TYPEDB_PASSWORD, else the TypeDB default)")
     parser.add_argument("--read-only", action="store_true", help="Register only read tools and allow only read transactions")
     parser.add_argument("--no-token-reuse", action="store_true", help="Sign in on every TypeDB request instead of reusing the token")
-    return parser.parse_args(argv)
+    parser.add_argument("--queries-dir", type=str, help="Directory with search templates (<name>.tql) and embedding_info.tql")
+    parser.add_argument("--database", action="append", help="Database that semantic search may use (repeatable)")
+    parser.add_argument("--embedding-provider", choices=["openai"], help="Enable semantic search with this embedding provider (key from env OPENAI_API_KEY)")
+    parser.add_argument("--embedding-model", type=str, help="Embedding model name; must equal the marker in every database")
+    parser.add_argument("--embedding-dimensions", type=int, help="Embedding dimensions (1-65535); must equal the marker and the schema")
+    args = parser.parse_args(argv)
+    given = {"--queries-dir": args.queries_dir, "--database": args.database,
+             "--embedding-model": args.embedding_model, "--embedding-dimensions": args.embedding_dimensions}
+    if args.embedding_provider is None:
+        extra = [f for f, v in given.items() if v is not None]
+        if extra:
+            parser.error(f"{extra[0]} needs --embedding-provider")
+    else:
+        missing = [f for f, v in given.items() if v is None]
+        if missing:
+            parser.error(f"--embedding-provider needs {', '.join(missing)}")
+        if not 1 <= args.embedding_dimensions <= 65535:
+            parser.error("--embedding-dimensions must be 1-65535")
+    return args
 
 
 def main(argv=None) -> None:
@@ -140,6 +204,15 @@ def main(argv=None) -> None:
     config.TYPEDB_USERNAME = args.typedb_username
     config.TYPEDB_PASSWORD = args.typedb_password
     config.TOKEN_REUSE = not args.no_token_reuse
+    search = args.embedding_provider is not None
+    if search:
+        config.QUERIES_DIR = args.queries_dir
+        config.DATABASES = tuple(args.database)
+        config.EMBEDDING_PROVIDER = args.embedding_provider
+        config.EMBEDDING_MODEL = args.embedding_model
+        config.EMBEDDING_DIMENSIONS = args.embedding_dimensions
+        retrieve.load_templates()
+        retrieve.startup_check()  # exits 1 on any mismatch, before serving
 
     # Signal handler for graceful shutdown
     def handle_shutdown(signum, frame):
@@ -152,7 +225,7 @@ def main(argv=None) -> None:
     # Run server with increased graceful shutdown timeout
     logger.info(f"Starting TypeDB MCP Server on {args.host}:{args.port}")
     logger.info(f"Connecting to TypeDB at {args.typedb_address}")
-    build_server(args.read_only).run(transport="http", host=args.host, port=args.port, uvicorn_config={"timeout_graceful_shutdown": 30})
+    build_server(args.read_only, search).run(transport="http", host=args.host, port=args.port, uvicorn_config={"timeout_graceful_shutdown": 30})
 
 
 if __name__ == "__main__":

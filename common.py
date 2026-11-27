@@ -56,3 +56,11 @@ def handle_typedb_response(response: requests.Response) -> None:
         error_data = response.json()
         http_error = requests.HTTPError(error_data, response=response)
         raise http_error from e
+
+
+class InputError(ValueError):
+    """Caller input is invalid (HTTP 400)."""
+
+
+class UpstreamError(RuntimeError):
+    """Embedding provider or TypeDB failed (HTTP 502); the text never echoes caller data or secrets."""

@@ -1,0 +1,79 @@
+import asyncio
+import math
+
+import pytest
+import requests
+from fastmcp import Client
+from starlette.testclient import TestClient
+
+from conftest import f32
+
+pytestmark = pytest.mark.integration
+
+
+def mcp_call(server, args):
+    async def go():
+        async with Client(server) as client:
+            return (await client.call_tool("semantic_search", args)).data
+    return asyncio.run(go())
+
+
+def reference(vectors, query, k, threshold):
+    """Exact cosine over the stored float32 vectors, sorted by (-score, id)."""
+    q = [f32(x) for x in query]
+    qn = math.sqrt(sum(x * x for x in q))
+    scored = [(sum(a * b for a, b in zip(q, v)) / (qn * math.sqrt(sum(b * b for b in v))), id_) for id_, v in vectors.items()]
+    return sorted([(s, i) for s, i in scored if s >= threshold], key=lambda t: (-t[0], t[1]))[:k]
+
+
+def test_tool_and_route_agree_and_match_exact_cosine(search_server, search_db):
+    _, vectors = search_db
+    import embedding
+    body = {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", "k": 5}
+    via_mcp = mcp_call(search_server, body)
+    with TestClient(search_server.http_app()) as tc:
+        r = tc.post("/v1/retrieve", json=body)
+    assert r.status_code == 200
+    assert r.json() == via_mcp
+    assert set(via_mcp) == {"template", "model", "dimension", "results"}
+    assert via_mcp["template"] == "nearest" and via_mcp["model"] == "synthetic-model" and via_mcp["dimension"] == 16
+    results = via_mcp["results"]
+    assert len(results) == 5
+    assert all(set(x) == {"id", "label", "score"} for x in results)
+    assert [(-x["score"], x["id"]) for x in results] == sorted((-x["score"], x["id"]) for x in results)
+    ref = reference(vectors, embedding.embed("synthetic query 7"), 5, -1.0)
+    assert [x["id"] for x in results] == [i for _, i in ref]
+
+
+def test_threshold_is_not_padded(search_server, search_db):
+    _, vectors = search_db
+    import embedding
+    body = {"database": search_db[0], "template": "close", "text": "synthetic query 7", "k": 50}
+    with TestClient(search_server.http_app()) as tc:
+        results = tc.post("/v1/retrieve", json=body).json()["results"]
+    ref = reference(vectors, embedding.embed("synthetic query 7"), 50, 0.5)
+    # Pitfall 5: no candidate within 1e-5 of the threshold, else TypeDB and Python could disagree
+    assert all(abs(s - 0.5) > 1e-5 for s, _ in reference(vectors, embedding.embed("synthetic query 7"), 150, -1.0))
+    assert all(x["score"] >= 0.5 for x in results)
+    assert 0 < len(results) < 50
+    assert [x["id"] for x in results] == [i for _, i in ref]
+
+
+def test_health(search_server):
+    with TestClient(search_server.http_app()) as tc:
+        r = tc.get("/health")
+    assert (r.status_code, r.json()) == (200, {"status": "ok"})
+
+
+def test_query_text_never_reaches_typedb(search_server, search_db, monkeypatch):
+    bodies = []
+    real = requests.sessions.Session.request
+
+    def spy(session, method, url, **kwargs):
+        bodies.append(str(kwargs.get("json")) + str(kwargs.get("data")))
+        return real(session, method, url, **kwargs)
+
+    monkeypatch.setattr(requests.sessions.Session, "request", spy)
+    mcp_call(search_server, {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", "k": 3})
+    assert any("givenRows" in b for b in bodies)
+    assert not any("synthetic query" in b for b in bodies)
