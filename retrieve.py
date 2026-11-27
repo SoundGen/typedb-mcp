@@ -1,6 +1,10 @@
+import math
+import operator
 import os
 import re
+import struct
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,9 +18,14 @@ TEMPLATE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _VECTOR_RE = re.compile(r'given\s+\$q\s*:\s*vector\((\d+),\s*"float32"\)')
 _PLACEHOLDER_RE = re.compile(r"@[A-Z][A-Z0-9_]*@")
 _ERR_CODE_RE = re.compile(r"[A-Z]{3}[0-9]+")
+THRESHOLD_RE = re.compile(r"cosine_similarity_search\(\s*[\w-]+\s*,\s*\$q\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
 
 TEMPLATES: dict[str, str] = {}  # search templates by name, loaded once at start
 INFO_TEMPLATE = ""
+CANDIDATE_TEMPLATES: dict[str, str] = {}  # <name>.candidates.tql, only with --client-cosine
+THRESHOLDS: dict[str, float] = {}  # threshold literal of <name>.tql, only with --client-cosine
+_CANDIDATES: dict[tuple[str, str], list] = {}  # (database, template) -> candidates, kept until restart
+_CANDIDATES_LOCK = threading.Lock()
 
 
 def fail(message: str):
@@ -28,6 +37,8 @@ def load_templates() -> None:
     """Read <queries dir>/*.tql: embedding_info.tql plus one search template per other valid file name."""
     global INFO_TEMPLATE
     TEMPLATES.clear()
+    CANDIDATE_TEMPLATES.clear()
+    THRESHOLDS.clear()
     INFO_TEMPLATE = ""
     root = Path(config.QUERIES_DIR) if config.QUERIES_DIR else None
     if root is None or not root.is_dir():
@@ -50,17 +61,34 @@ def load_templates() -> None:
             if set(_PLACEHOLDER_RE.findall(text)) - {"@K@"}:
                 fail(f"template {path.name}: only the placeholder @K@ is allowed")
             TEMPLATES[stem] = text
+            if config.CLIENT_COSINE:
+                _load_client_template(root, stem, text)
         else:
             fail(f"template file name not allowed: {path.name}")
     if not INFO_TEMPLATE:
         fail(f"{root}/embedding_info.tql is missing")
 
 
-def _query(database: str, tql: str, given_rows=None) -> dict:
+def _load_client_template(root: Path, stem: str, text: str) -> None:
+    """--client-cosine: the threshold lives only in <name>.tql (D-04); candidates come from <name>.candidates.tql."""
+    found = THRESHOLD_RE.findall(text)
+    if len(found) != 1:
+        fail(f"template {stem}.tql: threshold literal must appear exactly once in cosine_similarity_search(..., $q, <threshold>), found {len(found)}")
+    THRESHOLDS[stem] = float(found[0])
+    cand = root / f"{stem}.candidates.tql"
+    if not cand.is_file():
+        fail(f"{cand.name} is missing (needed by --client-cosine for template {stem})")
+    ctext = cand.read_text(encoding="utf-8")
+    if "@K@" in ctext or "$q" in ctext:
+        fail(f"{cand.name}: a candidates template must not contain @K@ or $q")
+    CANDIDATE_TEMPLATES[stem] = ctext
+
+
+def _query(database: str, tql: str, given_rows=None, options=None) -> dict:
     """POST /v1/query as a read transaction; errors carry only the HTTP status and TypeDB's error code."""
     body = {
         "databaseName": database, "transactionType": "read", "query": tql,
-        "queryOptions": {"includeQueryStructure": False},
+        "queryOptions": {"includeQueryStructure": False, **(options or {})},
     }
     if given_rows is not None:
         body["givenRows"] = given_rows
@@ -146,10 +174,51 @@ def validate(database, template, text, k) -> None:
         raise InputError("invalid k")
 
 
+def _f32(x: float) -> float:
+    return struct.unpack("f", struct.pack("f", x))[0]
+
+
+def _load_candidates(database: str, template: str) -> list:
+    """All candidates of (database, template), loaded once; no expiry - restart after a rebuild (D-07)."""
+    with _CANDIDATES_LOCK:
+        key = (database, template)
+        if key in _CANDIDATES:
+            return _CANDIDATES[key]
+        docs = _query(database, CANDIDATE_TEMPLATES[template], None, {"answerCountLimit": 100000}).get("answers")
+        if not isinstance(docs, list):
+            raise UpstreamError("typedb request failed: bad response")
+        out = []
+        for d in docs:
+            vec = d.get("vector") if isinstance(d, dict) else None
+            if (not isinstance(d.get("id") if isinstance(d, dict) else None, str) or "score" in d
+                    or not isinstance(vec, list) or len(vec) != config.EMBEDDING_DIMENSIONS
+                    or any(type(x) not in (int, float) or not math.isfinite(x) for x in vec)):
+                raise UpstreamError("typedb request failed: bad candidate")
+            norm = math.sqrt(sum(map(operator.mul, vec, vec)))
+            if norm > 0:
+                out.append((d["id"], {k: v for k, v in d.items() if k != "vector"}, vec, norm))
+        _CANDIDATES[key] = out
+        return out
+
+
+def _rank(vector: list, candidates: list, threshold: float, k: int) -> list:
+    """Cosine in pure Python (no numpy); score >= threshold, sorted by (-score, id), cut at k."""
+    q = [_f32(x) for x in vector]
+    qn = math.sqrt(sum(map(operator.mul, q, q)))
+    if qn == 0:
+        raise UpstreamError("embedding request failed: bad vector")
+    scored = [(sum(map(operator.mul, q, v)) / (qn * n), id_, doc) for id_, doc, v, n in candidates]
+    hits = sorted((t for t in scored if t[0] >= threshold), key=lambda t: (-t[0], t[1]))[:k]
+    return [{**doc, "score": s} for s, _, doc in hits]
+
+
 def retrieve(database: str, template: str, text: str, k: int = 5) -> dict:
     """Embed text, run the named template with the vector bound to $q, return {template, model, dimension, results}."""
     validate(database, template, text, k)
     vector = embedding.check_vector(embedding.embed(text), config.EMBEDDING_DIMENSIONS)
+    if config.CLIENT_COSINE:
+        results = _rank(vector, _load_candidates(database, template), THRESHOLDS[template], k)
+        return {"template": template, "model": config.EMBEDDING_MODEL, "dimension": config.EMBEDDING_DIMENSIONS, "results": results}
     # Trust boundary: caller text reaches only the embedding provider; TypeDB sees a checked int (@K@) and a givenRows vector.
     tql = TEMPLATES[template].replace("@K@", str(k))
     rows = [{"q": {"kind": "value", "valueType": f'vector({config.EMBEDDING_DIMENSIONS}, "float32")', "value": vector}}]

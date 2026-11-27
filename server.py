@@ -181,6 +181,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--embedding-provider", choices=["openai"], help="Enable semantic search with this embedding provider (key from env OPENAI_API_KEY)")
     parser.add_argument("--embedding-model", type=str, help="Embedding model name; must equal the marker in every database")
     parser.add_argument("--embedding-dimensions", type=int, help="Embedding dimensions (1-65535); must equal the marker and the schema")
+    parser.add_argument("--client-cosine", action="store_true", help="Rank candidates in the server instead of TypeDB's vector index (fallback for the alpha vector search; needs <name>.candidates.tql)")
     args = parser.parse_args(argv)
     given = {"--queries-dir": args.queries_dir, "--database": args.database,
              "--embedding-model": args.embedding_model, "--embedding-dimensions": args.embedding_dimensions}
@@ -188,6 +189,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         extra = [f for f, v in given.items() if v is not None]
         if extra:
             parser.error(f"{extra[0]} needs --embedding-provider")
+        if args.client_cosine:
+            parser.error("--client-cosine needs --embedding-provider")
     else:
         missing = [f for f, v in given.items() if v is None]
         if missing:
@@ -211,6 +214,7 @@ def main(argv=None) -> None:
         config.EMBEDDING_PROVIDER = args.embedding_provider
         config.EMBEDDING_MODEL = args.embedding_model
         config.EMBEDDING_DIMENSIONS = args.embedding_dimensions
+        config.CLIENT_COSINE = args.client_cosine
         retrieve.load_templates()
         retrieve.startup_check()  # exits 1 on any mismatch, before serving
 

@@ -10,3 +10,4 @@ DATABASES = ()
 EMBEDDING_PROVIDER = None
 EMBEDDING_MODEL = None
 EMBEDDING_DIMENSIONS = None
+CLIENT_COSINE = False  # rank candidates in this process instead of TypeDB's vector index
