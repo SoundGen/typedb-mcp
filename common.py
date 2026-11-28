@@ -11,7 +11,13 @@ def get_auth_token() -> str:
         timeout=10,
     )
     handle_typedb_response(response)
-    return response.json()["token"]
+    try:
+        token = response.json()["token"]
+    except (KeyError, TypeError, ValueError):
+        token = None
+    if not isinstance(token, str) or not token:
+        raise UpstreamError("typedb request failed: bad response")  # never echo the sign-in answer
+    return token
 
 
 # Cached token, shared between threads. typedb_request reads it into a local variable

@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 import config
 import retrieve
-from common import InputError
+from common import InputError, UpstreamError
 from query import query as execute_query
 from database import list_databases as db_list, create_database as db_create, delete_database as db_delete, database_schema as db_schema
 from user import list_users as usr_list, create_user as usr_create, delete_user as usr_delete
@@ -138,10 +138,13 @@ async def http_retrieve(request):
         if not isinstance(body, dict) or not {"database", "template", "text"} <= body.keys() or body.keys() - {"database", "template", "text", "k"}:
             raise InputError("invalid request")
         result = await run_in_threadpool(retrieve.retrieve, body["database"], body["template"], body["text"], body.get("k", 5))
-    except ValueError as e:  # InputError
+    except InputError as e:  # the module's own messages never echo input
         return JSONResponse({"error": str(e)}, status_code=400)
-    except RuntimeError as e:  # UpstreamError
+    except UpstreamError as e:  # likewise never carries caller data or secrets
         return JSONResponse({"error": str(e)}, status_code=502)
+    except Exception as e:
+        logger.error("retrieve failed: %s", type(e).__name__)  # type only: the message may hold input
+        return JSONResponse({"error": "internal error"}, status_code=500)
     return JSONResponse(result)
 
 

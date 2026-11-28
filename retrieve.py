@@ -128,7 +128,7 @@ def _wait_for_typedb() -> None:
                 fail("typedb is not reachable")
             time.sleep(1)
             continue
-        except (requests.RequestException, ValueError):
+        except (requests.RequestException, ValueError, UpstreamError):
             fail("typedb sign-in failed")
         if r.status_code >= 400:
             fail(f"typedb request failed: HTTP {r.status_code}")

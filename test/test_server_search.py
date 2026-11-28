@@ -160,6 +160,31 @@ def test_upstream_failure_is_502_without_secrets(app, http, monkeypatch, caplog)
     assert "warm pad" not in caplog.text
 
 
+@pytest.mark.parametrize("exc", [ValueError("secret-value"), UnicodeError("secret-value"), RuntimeError("secret-value"), KeyError("secret-value")])
+def test_unexpected_exception_is_500_without_message(app, http, monkeypatch, caplog, exc):
+    def boom(text):
+        raise exc
+    monkeypatch.setattr(embedding, "embed", boom)
+    caplog.set_level(logging.DEBUG)
+    r = http.post("/v1/retrieve", json=GOOD)
+    assert (r.status_code, r.json()) == (500, {"error": "internal error"})
+    assert "secret-value" not in caplog.text and "warm pad" not in caplog.text
+
+
+def test_signin_answer_without_token_is_sanitized_502(app, http, monkeypatch):
+    def signin_only(session, method, url, **kw):
+        r = requests.Response()
+        r.status_code = 200
+        r._content = b'{"detail": "secret-value"}'
+        return r
+    monkeypatch.setattr(requests.sessions.Session, "request", signin_only)
+    r = http.post("/v1/retrieve", json=GOOD)
+    assert (r.status_code, r.json()) == (502, {"error": "typedb request failed: bad response"})
+    with pytest.raises(ToolError) as e:
+        mcp(app, GOOD)
+    assert "secret-value" not in str(e.value) and "KeyError" not in str(e.value)
+
+
 def test_health_makes_no_http_call(http, typedb):
     r = http.get("/health")
     assert (r.status_code, r.json()) == (200, {"status": "ok"})
