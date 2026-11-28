@@ -92,9 +92,9 @@ The server refuses to start (exit 1) when `OPENAI_API_KEY` is missing, a databas
 {"template": "nearest", "model": "example-model", "dimension": 16, "results": [{"id": "ITEM-0007", "label": "item 7", "score": 0.93}]}
 ```
 
-Invalid input answers 400 `{"error": "..."}`; failures of the embedding provider or TypeDB answer 502 `{"error": "..."}`. Error texts never contain the input or secrets. `GET /health` answers 200 `{"status": "ok"}` without touching TypeDB. The tool returns the same object as the route.
+Invalid input answers 400 `{"error": "..."}`; failures of the embedding provider or TypeDB answer 502 `{"error": "..."}`; any other failure answers 500 `{"error": "internal error"}`. Error texts never contain the input or secrets. `GET /health` answers 200 `{"status": "ok"}` without touching TypeDB. The tool returns the same object as the route.
 
-Custom routes are not authenticated. Publish the port on `127.0.0.1` only.
+Custom routes are not authenticated. Publish the port on `127.0.0.1` only. To keep web pages out, `POST /v1/retrieve` requires `Content-Type: application/json` (else 415, so browsers must send a preflight, which is never answered) and a `Host` header naming `127.0.0.1`, `localhost`, `::1` or the `--host` value (else 403, which blocks DNS rebinding). A client that reaches the server under another name, for example a compose service name, needs `--host` set to that name.
 
 ### Client mode (`--client-cosine`)
 

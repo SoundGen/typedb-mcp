@@ -33,7 +33,7 @@ def test_tool_and_route_agree_and_match_exact_cosine(search_server, search_db):
     import embedding
     body = {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", "k": 5}
     via_mcp = mcp_call(search_server, body)
-    with TestClient(search_server.http_app()) as tc:
+    with TestClient(search_server.http_app(), base_url="http://127.0.0.1:8001") as tc:
         r = tc.post("/v1/retrieve", json=body)
     assert r.status_code == 200
     assert r.json() == via_mcp
@@ -51,7 +51,7 @@ def test_threshold_is_not_padded(search_server, search_db):
     _, vectors = search_db
     import embedding
     body = {"database": search_db[0], "template": "close", "text": "synthetic query 7", "k": 50}
-    with TestClient(search_server.http_app()) as tc:
+    with TestClient(search_server.http_app(), base_url="http://127.0.0.1:8001") as tc:
         results = tc.post("/v1/retrieve", json=body).json()["results"]
     ref = reference(vectors, embedding.embed("synthetic query 7"), 50, 0.5)
     # Pitfall 5: no candidate within 1e-5 of the threshold, else TypeDB and Python could disagree
@@ -83,7 +83,7 @@ def test_client_cosine_equals_typedb_search(server_modes, search_db, template, k
 
 
 def test_health(search_server):
-    with TestClient(search_server.http_app()) as tc:
+    with TestClient(search_server.http_app(), base_url="http://127.0.0.1:8001") as tc:
         r = tc.get("/health")
     assert (r.status_code, r.json()) == (200, {"status": "ok"})
 
@@ -141,6 +141,6 @@ def test_start_refused_without_marker_row(search_server, monkeypatch, capsys):
 ])
 def test_invalid_input_answers_400(search_server, search_db, patch):
     body = {"database": search_db[0], "template": "nearest", "text": "synthetic query 7", **patch}
-    with TestClient(search_server.http_app()) as tc:
+    with TestClient(search_server.http_app(), base_url="http://127.0.0.1:8001") as tc:
         r = tc.post("/v1/retrieve", json=body)
     assert r.status_code == 400 and set(r.json()) == {"error"}

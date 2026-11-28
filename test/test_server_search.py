@@ -65,7 +65,7 @@ def app(typedb):
 
 @pytest.fixture
 def http(app):
-    with TestClient(app.http_app()) as tc:
+    with TestClient(app.http_app(), base_url="http://127.0.0.1:8001") as tc:
         yield tc
 
 
@@ -126,7 +126,7 @@ def test_tool_rejects_with_tool_error(app, typedb, patch, name):
 
 @pytest.mark.parametrize("body", [[1, 2], "text", 5, None, {}, {"database": "db1"}])
 def test_http_rejects_bad_body_shapes(http, body):
-    r = http.post("/v1/retrieve", json=body)
+    r = http.post("/v1/retrieve", content=json.dumps(body).encode(), headers={"content-type": "application/json"})  # json=None would send no body
     assert r.status_code == 400 and set(r.json()) == {"error"}
 
 
@@ -185,6 +185,39 @@ def test_signin_answer_without_token_is_sanitized_502(app, http, monkeypatch):
     assert "secret-value" not in str(e.value) and "KeyError" not in str(e.value)
 
 
+@pytest.mark.parametrize("content_type", ["text/plain", "application/x-www-form-urlencoded", "application/jsonx", None])
+def test_http_requires_json_content_type(http, typedb, content_type):
+    headers = {"content-type": content_type} if content_type else {}
+    r = http.post("/v1/retrieve", content=json.dumps(GOOD).encode(), headers=headers)
+    assert r.status_code == 415 and set(r.json()) == {"error"}
+    assert typedb.calls == []
+
+
+def test_http_accepts_json_content_type_with_charset(http):
+    r = http.post("/v1/retrieve", content=json.dumps(GOOD).encode(), headers={"content-type": "Application/JSON; charset=utf-8"})
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8001", "127.0.0.1.evil.example", "localhost.evil.example", "0.0.0.0:8001", "[::2]:8001", "", "a b"])
+def test_http_rejects_foreign_host(http, typedb, host):
+    r = http.post("/v1/retrieve", json=GOOD, headers={"host": host})
+    assert r.status_code == 403 and r.json() == {"error": "forbidden host"}
+    assert typedb.calls == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.1:8001", "localhost:9", "LOCALHOST", "[::1]:8001"])
+def test_http_accepts_loopback_host(http, host):
+    assert http.post("/v1/retrieve", json=GOOD, headers={"host": host}).status_code == 200
+
+
+def test_http_accepts_configured_bind_host_but_not_wildcard(http, monkeypatch):
+    monkeypatch.setattr(config, "HOST", "mcp.internal")
+    assert http.post("/v1/retrieve", json=GOOD, headers={"host": "mcp.internal:8001"}).status_code == 200
+    monkeypatch.setattr(config, "HOST", "0.0.0.0")  # container bind: callers still arrive as 127.0.0.1 via the published port
+    assert http.post("/v1/retrieve", json=GOOD, headers={"host": "0.0.0.0:8001"}).status_code == 403
+    assert http.post("/v1/retrieve", json=GOOD, headers={"host": "127.0.0.1:8001"}).status_code == 200
+
+
 def test_health_makes_no_http_call(http, typedb):
     r = http.get("/health")
     assert (r.status_code, r.json()) == (200, {"status": "ok"})
@@ -196,7 +229,7 @@ def test_health_stays_responsive_during_slow_retrieve(app, typedb, monkeypatch):
     monkeypatch.setattr(embedding, "embed", lambda text: (time.sleep(1.5), [0.1, 0.2, 0.3, 0.4])[1])
 
     async def go():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.http_app()), base_url="http://t") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.http_app()), base_url="http://127.0.0.1:8001") as c:
             slow = asyncio.create_task(c.post("/v1/retrieve", json=GOOD))
             await asyncio.sleep(0.2)
             t0 = time.monotonic()

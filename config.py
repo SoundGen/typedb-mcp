@@ -4,6 +4,7 @@ TYPEDB_USERNAME = "admin"
 TYPEDB_PASSWORD = "password"
 READ_ONLY = False
 TOKEN_REUSE = True
+HOST = "127.0.0.1"  # interface this server binds; the retrieve route accepts it in the Host header
 # Search settings - set by server.py when --embedding-provider is given
 QUERIES_DIR = None
 DATABASES = ()

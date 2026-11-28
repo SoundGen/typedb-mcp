@@ -2,6 +2,7 @@ import argparse
 import os
 import signal
 import logging
+from urllib.parse import urlsplit
 from fastmcp import FastMCP
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
@@ -128,8 +129,25 @@ async def semantic_search(database: str, template: str, text: str, k: int = 5) -
     return await run_in_threadpool(retrieve.retrieve, database, template, text, k)
 
 
+def _host_allowed(header: str | None) -> bool:
+    """Loopback names and the configured bind host; blocks DNS rebinding, where a web page reaches the route under another name."""
+    try:
+        host = urlsplit("//" + (header or "")).hostname
+    except ValueError:
+        return False
+    allowed = {"127.0.0.1", "localhost", "::1"}
+    if config.HOST not in ("0.0.0.0", "::"):  # a wildcard bind says nothing about the name callers use
+        allowed.add(config.HOST.lower())
+    return host in allowed
+
+
 async def http_retrieve(request):
     """POST /v1/retrieve: same call as semantic_search; 400 {error} for bad input, 502 {error} for upstream failures."""
+    # No auth on custom routes: Host and Content-Type checks keep browsers out (a JSON type forces a CORS preflight, which is never answered).
+    if not _host_allowed(request.headers.get("host")):
+        return JSONResponse({"error": "forbidden host"}, status_code=403)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return JSONResponse({"error": "content type must be application/json"}, status_code=415)
     try:
         try:
             body = await request.json()
@@ -210,6 +228,7 @@ def main(argv=None) -> None:
     config.TYPEDB_USERNAME = args.typedb_username
     config.TYPEDB_PASSWORD = args.typedb_password
     config.TOKEN_REUSE = not args.no_token_reuse
+    config.HOST = args.host
     search = args.embedding_provider is not None
     if search:
         config.QUERIES_DIR = args.queries_dir
