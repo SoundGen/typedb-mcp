@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
@@ -151,7 +152,7 @@ def startup_check() -> None:
             dim = row.get("dimension")
             if type(dim) is not int or dim != config.EMBEDDING_DIMENSIONS:
                 fail(f"database {db}: marker dimension {dim!r} differs from --embedding-dimensions {config.EMBEDDING_DIMENSIONS}")
-            r = typedb_request("GET", f"/v1/databases/{db}/type-schema")
+            r = typedb_request("GET", f"/v1/databases/{quote(db, safe='')}/type-schema")
             if r.status_code >= 400:
                 fail(f"database {db}: type schema request failed: HTTP {r.status_code}")
             if want not in r.text:
